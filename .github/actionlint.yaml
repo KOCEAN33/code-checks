@@ -1,0 +1,6 @@
+# actionlint's job context schema predates the job.workflow_* properties that GitHub documents in
+# its contexts reference. Only those two property errors are ignored, in the one file that reads them.
+paths:
+  .github/workflows/periodic-checks.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined'

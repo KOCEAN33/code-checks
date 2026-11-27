@@ -1,0 +1,124 @@
+name: periodic-checks
+
+# The weekly trend reading of lint findings, duplication, import cycles, vulnerable calls, and Go
+# Core size. A repository calls this workflow on a schedule. It is not a merge gate. Counts and
+# findings new since the last run land on the branch as a commit, which the run.mjs script writes.
+on:
+  workflow_call:
+    inputs:
+      branch:
+        description: Branch to check and to commit the results to. Empty means the branch the run started on.
+        type: string
+        default: ""
+      node-version:
+        description: Node.js version for the npm tools and the setup command.
+        type: string
+        default: "26"
+      pnpm-package-json:
+        description: Path of a package.json whose packageManager field names the pnpm version to install. Empty installs no pnpm.
+        type: string
+        default: ""
+      setup:
+        description: Shell command run at the repository root before the checks, such as the dependency install the type-aware TypeScript rules read.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  # Ends the run when no commit but this workflow's own landed since the commit of the newest counts row.
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.skip.outputs.skip }}
+      bot_name: ${{ steps.skip.outputs.bot_name }}
+      bot_email: ${{ steps.skip.outputs.bot_email }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.branch }}
+          fetch-depth: 0
+          path: repo
+      # The job context names this workflow's repository and commit, so the scripts match the ref the caller pinned.
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: code-checks
+      # run.mjs imports node:path matchesGlob, which older Node.js lacks.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+      - id: skip
+        working-directory: repo
+        run: node ../code-checks/periodic-checks/run.mjs skip
+
+  checks:
+    needs: gate
+    if: needs.gate.outputs.skip == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: periodic-checks-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      # The full history holds the last run's commit, which jscpd and golangci-lint diff against.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.branch }}
+          fetch-depth: 0
+          path: repo
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: code-checks
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+      - id: languages
+        working-directory: repo
+        run: node ../code-checks/periodic-checks/run.mjs languages
+      # setup-uv publishes no major tag.
+      - if: steps.languages.outputs.python == 'true'
+        uses: astral-sh/setup-uv@v10.4.0
+      # The module's own Go version, so golangci-lint and govulncheck build with a toolchain that reads it.
+      - if: steps.languages.outputs.go == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: repo/${{ steps.languages.outputs.go_dir }}/go.mod
+      - if: inputs.pnpm-package-json != ''
+        uses: pnpm/action-setup@v6
+        with:
+          package_json_file: repo/${{ inputs.pnpm-package-json }}
+      - if: inputs.setup != ''
+        working-directory: repo
+        env:
+          SETUP: ${{ inputs.setup }}
+        run: eval "$SETUP"
+      - run: npm ci --prefix code-checks/periodic-checks
+      - working-directory: repo
+        run: node ../code-checks/periodic-checks/run.mjs run
+      - name: Commit and push
+        working-directory: repo
+        env:
+          BOT_NAME: ${{ needs.gate.outputs.bot_name }}
+          BOT_EMAIL: ${{ needs.gate.outputs.bot_email }}
+          BRANCH: ${{ inputs.branch || github.ref_name }}
+        run: |
+          git add docs/checks
+          [ -d docs/next ] && git add docs/next
+          [ -f docs/NEXT.md ] && git add docs/NEXT.md
+          git diff --cached --quiet && exit 0
+          git config user.name "$BOT_NAME"
+          git config user.email "$BOT_EMAIL"
+          git commit -m "chore(checks): weekly periodic checks"
+          # A push to the branch can land between the checkout and this push. Rebase and retry.
+          for i in 1 2 3 4 5; do
+            git push origin "HEAD:$BRANCH" && exit 0
+            sleep $((i * 2))
+            git pull --rebase origin "$BRANCH"
+          done
+          exit 1
