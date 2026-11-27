@@ -19,6 +19,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "26"
+      - uses: oven-sh/setup-bun@v2
+      - run: pipx install ast-grep-cli==0.51.3
       - name: actionlint
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: go vet and build
@@ -29,3 +31,5 @@ jobs:
       - name: node --check
         run: |
           for f in $(git ls-files '*.mjs'); do node --check "$f"; done
+      - name: comment-lint tests
+        run: bun test comment-lint
