@@ -2,7 +2,7 @@
 // Most cases are comments taken from real repositories and labeled by hand.
 import { test, expect } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { lintComments } from './comment-lint.mjs';
@@ -112,14 +112,14 @@ const LINT = resolve(import.meta.dir, 'comment-lint.mjs');
 const hasAstGrep = spawnSync('ast-grep', ['--version']).status === 0;
 
 // Runs the lint script over a temporary repo holding the given files.
-function lintRepo(files) {
+function lintRepo(files, lint = LINT) {
   const root = mkdtempSync(join(tmpdir(), 'comment-lint-'));
   try {
     for (const [rel, text] of Object.entries(files)) {
       mkdirSync(dirname(join(root, rel)), { recursive: true });
       writeFileSync(join(root, rel), text);
     }
-    const run = spawnSync('bun', [LINT], { cwd: root, encoding: 'utf8' });
+    const run = spawnSync('node', [lint], { cwd: root, encoding: 'utf8' });
     return { code: run.status, out: run.stdout + run.stderr };
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -130,6 +130,17 @@ test.skipIf(!hasAstGrep)('a workflow comment under the hidden .github folder is 
   const r = lintRepo({ '.github/workflows/release.yml': '# Releases: docs/design.md.\non: push\n' });
   expect(r.code).toBe(1);
   expect(r.out).toContain('.github/workflows/release.yml:1');
+});
+
+test.skipIf(!hasAstGrep)('the lint runs when its path goes through a symlink', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'comment-lint-link-'));
+  try {
+    symlinkSync(import.meta.dir, join(dir, 'link'));
+    const r = lintRepo({ 'a.py': '# See docs/design.md.\n' }, join(dir, 'link', 'comment-lint.mjs'));
+    expect(r.code).toBe(1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test.skipIf(!hasAstGrep)('a Python docstring that cites a path fails', () => {
@@ -145,4 +156,35 @@ test.skipIf(!hasAstGrep)('a Python string that is not a docstring is not linted'
 
 test.skipIf(!hasAstGrep)('comments inside .git are not linted', () => {
   expect(lintRepo({ '.git/hooks/pre-push.sh': '# See docs/design.md.\nexit 0\n' }).code).toBe(0);
+});
+
+test.skipIf(!hasAstGrep)('every Rust comment form that cites a path fails', () => {
+  const r = lintRepo({
+    'src/lib.rs': [
+      '//! Policy crate, see docs/policy.md.',
+      '',
+      '/// Reads the rules of docs/rules.md.',
+      'pub fn read() {} // Mirrors backend/app/read.py.',
+      '/* Order of src/order.rs. */',
+      '/** Limits of docs/limits.md. */',
+      'pub fn limit() {}',
+      '',
+    ].join('\n'),
+  });
+  expect(r.code).toBe(1);
+  for (const line of [1, 3, 4, 5, 6]) expect(r.out).toContain(`src/lib.rs:${line}: [cites-path]`);
+});
+
+test.skipIf(!hasAstGrep)('a sentence wrapped over Rust doc comment lines is one sentence', () => {
+  const r = lintRepo({
+    'src/a.rs': '//! The signer holds the only key,\n//! so it runs in its own pod.\n',
+    'src/b.rs': '/// The signer holds the only key, so it\n/// runs in its own pod.\npub fn b() {}\n',
+    'src/c.rs': '// The signer holds the only key, so it runs in its own pod.\npub fn c() {}\n',
+  });
+  expect(r.code).toBe(1);
+  for (const file of ['a', 'b', 'c']) expect(r.out).toContain(`src/${file}.rs:1: [duplicate-sentence]`);
+});
+
+test.skipIf(!hasAstGrep)('a Rust string that holds a path is not linted', () => {
+  expect(lintRepo({ 'src/lib.rs': 'pub const PLAN: &str = "docs/plan/storage.md";\n' }).code).toBe(0);
 });
