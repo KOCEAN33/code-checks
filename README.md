@@ -57,7 +57,8 @@ runs and repositories. The exception is `deny.toml`, where a Rust repository rec
 it accepts.
 
 Clippy runs from the repository's own Rust toolchain and compiles the workspace, so the repository
-commits its `Cargo.lock`, and `setup` installs any system library a crate links.
+commits its `Cargo.lock`, and `setup` installs any system library a crate links. Lint attributes in
+the source, and a Clippy lint the manifest sets to `forbid`, still apply.
 
 A language runs only when the repository has tracked files of it outside the excluded globs, a
 `go.mod` for Go, or a `Cargo.toml` for Rust. When every commit since the last run is the workflow's own bot commit, the run ends

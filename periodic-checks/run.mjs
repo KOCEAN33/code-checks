@@ -483,7 +483,8 @@ function coreSize({ lastCommit, config }) {
   return { tool: 'dsm-extract', counts, items, ms: run.ms };
 }
 
-// Cargo passes the manifest's lint levels before the arguments after "--", so these win over them.
+// Cargo passes the manifest's lint levels before the arguments after "--", so these win over every
+// level but forbid: a Clippy lint the manifest forbids is still reported and counted.
 // --cap-lints keeps a lint the source denies from ending the build. A lint attribute in the source
 // still applies, which is how a finding is suppressed with its reason.
 function clippy({ previousRows, config }) {
