@@ -6,14 +6,16 @@
 // Run it from the root of the repository to check:
 //
 //   node <this file> skip        prints skip=true when no commit but the bot's own landed since the last run
-//   node <this file> languages   prints which languages the repository has and where its Go module is
+//   node <this file> languages   prints which languages the repository has and where its Go module and Cargo workspace are
 //   node <this file> run         runs every tool and writes the counts, the last outputs, and any work item
 //
 // The repository's optional CONFIG file sets what differs per repository: excluded globs, the
 // Python sources, the directories whose node_modules the type-aware rules read, the Go module
-// directory, and the language list. The npm tools come from this directory's lockfile (npm ci),
-// the Python tools from uvx and the Go tools from go run, at the pins below.
+// directory, the Cargo workspace directory, and the language list. The npm tools come from this
+// directory's lockfile (npm ci), the Python tools from uvx, the Go tools from go run, and cargo-deny
+// from its release archive, at the pins below. Clippy comes from the repository's own Rust toolchain.
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, matchesGlob } from 'node:path';
@@ -27,6 +29,14 @@ const RUFF = 'ruff@0.17.6';
 const BANDIT = 'bandit==1.9.4';
 const GOLANGCI_LINT = 'github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0';
 const GOVULNCHECK = 'golang.org/x/vuln/cmd/govulncheck@v1.10.0';
+const CARGO_DENY = {
+  version: '0.22.3',
+  builds: {
+    'linux-x64': { target: 'x86_64-unknown-linux-musl', sha256: 'f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c' },
+    'linux-arm64': { target: 'aarch64-unknown-linux-musl', sha256: '7058ed596d0c395c793f8b9da2a5f9c1701bcf80988bead0e3774b30fc15b68d' },
+    'darwin-arm64': { target: 'aarch64-apple-darwin', sha256: 'be9bf38764d7b87998a27cd1897e507161bd6ac18fca12609cb292b6853ba4c9' },
+  },
+};
 const BOT = { name: 'github-actions[bot]', email: '41898282+github-actions[bot]@users.noreply.github.com' };
 
 const CONFIG = '.github/periodic-checks.json';
@@ -46,12 +56,16 @@ const COMMON_EXCLUDED = [
   '**/conftest.py',
   '**/*_test.go',
   '**/testdata/**',
+  '**/tests.rs',
+  '**/tests/**/*.rs',
+  '**/benches/**/*.rs',
   '**/vendor/**',
   '**/dist/**',
   '**/node_modules/**',
   '**/pnpm-lock.yaml',
   '**/package-lock.json',
   '**/uv.lock',
+  '**/Cargo.lock',
   '.comment-lint-baseline.json',
 ];
 
@@ -71,6 +85,20 @@ const OXLINT_RULES = [
 const RUFF_SELECT = ['BLE001', 'E722', 'S110', 'S112', 'TRY'];
 const RUFF_FIXED_CODES = RUFF_SELECT.filter((c) => /\d$/.test(c));
 const GOLANGCI_LINTERS = ['errcheck', 'nilerr', 'errorlint', 'wrapcheck', 'staticcheck', 'gosec', 'dupl'];
+const CLIPPY_RULES = [
+  'clippy::expect_used',
+  'clippy::let_underscore_must_use',
+  'clippy::map_err_ignore',
+  'clippy::panic',
+  'clippy::undocumented_unsafe_blocks',
+  'clippy::unused_result_ok',
+  'clippy::unwrap_used',
+  'unused_must_use',
+];
+const CLIPPY_GROUPS = ['clippy::correctness', 'clippy::suspicious'];
+// clippy::all leaves these groups out, and a repository may turn on lints of each.
+const CLIPPY_OFF = ['clippy::all', 'clippy::cargo', 'clippy::nursery', 'clippy::pedantic', 'clippy::restriction'];
+const ADVISORY_CODES = ['notice', 'unmaintained', 'unsound', 'vulnerability', 'yanked'];
 const CYCLE_RULE = 'reportImportCycles';
 const DUPLICATION_RULE = 'duplicated-lines-percentage';
 
@@ -83,6 +111,7 @@ function readConfig() {
     pythonSources: config.python?.sources ?? ['.'],
     pythonImportRoot: config.python?.importRoot ?? '.',
     goDir: config.go?.dir ?? '.',
+    rustDir: config.rust?.dir ?? '.',
   };
 }
 
@@ -103,7 +132,8 @@ function sh(cmd, args, { env = {}, cwd = ROOT } = {}) {
     throw new Error(cmd + ' ' + args.join(' ') + ' exited ' + r.status + '\n' + r.stderr + r.stdout);
   }
   // Ruff, Pyright, and govulncheck print absolute paths. Repository-relative ones compare across machines.
-  return { out: r.stdout.split(ROOT + '/').join(''), ms: Date.now() - started };
+  const relative = (text) => text.split(ROOT + '/').join('');
+  return { out: relative(r.stdout), err: relative(r.stderr), ms: Date.now() - started };
 }
 
 function git(...args) {
@@ -453,6 +483,101 @@ function coreSize({ lastCommit, config }) {
   return { tool: 'dsm-extract', counts, items, ms: run.ms };
 }
 
+// Cargo passes the manifest's lint levels before the arguments after "--", so these win over them.
+// --cap-lints keeps a lint the source denies from ending the build. A lint attribute in the source
+// still applies, which is how a finding is suppressed with its reason.
+function clippy({ previousRows, config }) {
+  const previous = readLast('clippy.json');
+  const run = sh(
+    'cargo',
+    [
+      'clippy',
+      '--quiet',
+      '--workspace',
+      '--locked',
+      '--message-format=json',
+      '--',
+      '--cap-lints=warn',
+      ...CLIPPY_OFF.flatMap((g) => ['-A', g]),
+      ...[...CLIPPY_GROUPS, ...CLIPPY_RULES].flatMap((r) => ['-W', r]),
+    ],
+    // Clippy looks for clippy.toml from CLIPPY_CONF_DIR up, so the repository's own is not read.
+    { cwd: at(config.rustDir), env: { CLIPPY_CONF_DIR: HERE, CARGO_BUILD_WARNINGS: 'warn' } },
+  );
+  const excluded = excludedBy(config.excluded);
+  // A module that two targets of a package compile reports each finding twice.
+  const found = new Map();
+  for (const line of run.out.split('\n').filter(Boolean)) {
+    const { reason, message } = JSON.parse(line);
+    const rule = message?.code?.code;
+    if (reason !== 'compiler-message' || !(rule?.startsWith('clippy::') || CLIPPY_RULES.includes(rule))) continue;
+    const span = message.spans.find((s) => s.is_primary);
+    const file = join(config.rustDir, span.file_name);
+    if (excluded(file)) continue;
+    const finding = { rule, file, line: span.line_start, column: span.column_start, message: message.message, source: span.text.map((t) => t.text.trim()).join(' ') };
+    found.set([file, String(span.line_start).padStart(9, '0'), String(span.column_start).padStart(9, '0'), rule].join('\0'), finding);
+  }
+  // Cargo prints crates in build completion order. Sorted, two runs diff only by their findings.
+  const findings = [...found].sort(([a], [b]) => a.localeCompare(b)).map(([, f]) => f);
+  writeLast('clippy.json', JSON.stringify(findings, null, 2) + '\n');
+  // Most Clippy messages are the same for every finding of a rule, so the source line tells them apart.
+  const key = (f) => [f.rule, f.file, f.message, f.source].join('\0');
+  const items = newOnly(findings, previous, key).map((f) => ({
+    tool: 'clippy',
+    rule: f.rule,
+    where: f.file + ':' + f.line,
+    message: oneLine(f.message),
+  }));
+  return { tool: 'clippy', counts: tally(CLIPPY_RULES, previousRows, 'clippy', findings.map((f) => f.rule)), items, ms: run.ms };
+}
+
+// Runs the pinned cargo-deny from a temporary directory, as uvx and go run do for their tools.
+function runCargoDeny(args, options) {
+  const build = CARGO_DENY.builds[process.platform + '-' + process.arch];
+  if (!build) throw new Error('cargo-deny has no pinned build for ' + process.platform + '-' + process.arch);
+  const name = 'cargo-deny-' + CARGO_DENY.version + '-' + build.target;
+  const dir = mkdtempSync(join(tmpdir(), 'cargo-deny-'));
+  try {
+    const archive = join(dir, 'cargo-deny.tar.gz');
+    const url = 'https://github.com/EmbarkStudios/cargo-deny/releases/download/' + CARGO_DENY.version + '/' + name + '.tar.gz';
+    const download = spawnSync('curl', ['-fsSL', '--retry', '3', '-o', archive, url], { encoding: 'utf8' });
+    if (download.status !== 0) throw new Error('download of ' + url + ' failed\n' + download.stderr);
+    const sha256 = createHash('sha256').update(readFileSync(archive)).digest('hex');
+    if (sha256 !== build.sha256) throw new Error(url + ' has SHA-256 ' + sha256 + ', not the pinned ' + build.sha256);
+    const unpack = spawnSync('tar', ['-xzf', archive, '-C', dir], { encoding: 'utf8' });
+    if (unpack.status !== 0) throw new Error('tar failed on ' + archive + '\n' + unpack.stderr);
+    return sh(join(dir, name, 'cargo-deny'), args, options);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+}
+
+// cargo-deny reads the repository's deny.toml, since an accepted advisory is recorded there.
+function cargoDeny({ previousRows, config }) {
+  const run = runCargoDeny(['--locked', '--format', 'json', 'check', 'advisories'], { cwd: at(config.rustDir) });
+  const lines = run.err.split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  // It exits 1 both on a finding and on a failure to run. Only a finished check prints the summary.
+  if (!lines.some((l) => l.type === 'summary')) throw new Error('cargo-deny did not finish\n' + run.err);
+  const position = (d) => [d.code, d.advisory?.id ?? '', d.graphs[0].Krate.name, d.graphs[0].Krate.version].join('\0');
+  const found = lines
+    .filter((l) => l.type === 'diagnostic' && ADVISORY_CODES.includes(l.fields.code))
+    .map((l) => l.fields)
+    .sort((a, b) => position(a).localeCompare(position(b)));
+  writeLast('cargo-deny.json', JSON.stringify(found, null, 2) + '\n');
+  const items = found.map((d) => {
+    const { name, version } = d.graphs[0].Krate;
+    const solution = d.notes?.find((n) => n.startsWith('Solution: '));
+    return {
+      tool: 'cargo-deny',
+      rule: d.advisory?.id ?? d.code,
+      // The line cargo-deny prints counts its own package list, not the lines of Cargo.lock.
+      where: join(config.rustDir, 'Cargo.lock'),
+      message: name + '@' + version + ' ' + d.code + ': ' + oneLine(d.message) + (solution ? '. ' + oneLine(solution) : ''),
+    };
+  });
+  return { tool: 'cargo-deny', counts: tally(ADVISORY_CODES, previousRows, 'cargo-deny', found.map((d) => d.code)), items, always: true, ms: run.ms };
+}
+
 function detectLanguages(config) {
   const excluded = excludedBy(config.excluded);
   const files = git('ls-files').out.split('\n').filter((f) => f && !excluded(f));
@@ -460,6 +585,7 @@ function detectLanguages(config) {
     typescript: files.some((f) => LANGUAGES.typescript.test(f)),
     python: files.some((f) => LANGUAGES.python.test(f)),
     go: existsSync(at(join(config.goDir, 'go.mod'))),
+    rust: existsSync(at(join(config.rustDir, 'Cargo.toml'))),
   };
   if (config.languages) for (const lang of Object.keys(found)) found[lang] &&= config.languages.includes(lang);
   return found;
@@ -486,7 +612,7 @@ function writeWorkItem(items, date, commit, lastCommit) {
   const body = [
     '# Periodic checks ' + date,
     '',
-    'Findings, import cycles, and Core joins at ' + commit.slice(0, 12) + since + ', and vulnerable symbols the code calls. One line each: tool, rule, file:line, message.',
+    'Findings, import cycles, and Core joins at ' + commit.slice(0, 12) + since + ', vulnerable symbols the code calls, and advisories on the locked crates. One line each: tool, rule, file:line, message.',
     '',
     ...items.map((i) => '- ' + i.tool + ', ' + i.rule + ', ' + '\x60' + i.where + '\x60' + ', ' + i.message),
     '',
@@ -523,8 +649,8 @@ function skip() {
 function languages() {
   const config = readConfig();
   const found = detectLanguages(config);
-  console.log(Object.entries(found).map(([lang, on]) => lang + '=' + on).join(' ') + ' go_dir=' + config.goDir);
-  setOutputs({ ...found, go_dir: config.goDir });
+  console.log(Object.entries(found).map(([lang, on]) => lang + '=' + on).join(' ') + ' go_dir=' + config.goDir + ' rust_dir=' + config.rustDir);
+  setOutputs({ ...found, go_dir: config.goDir, rust_dir: config.rustDir });
 }
 
 function runChecks() {
@@ -547,14 +673,15 @@ function runChecks() {
     ...(found.typescript ? [oxlint] : []),
     ...(found.python ? [ruff, bandit, pyright] : []),
     ...(found.go ? [golangci, govulncheck, coreSize] : []),
+    ...(found.rust ? [clippy, cargoDeny] : []),
     jscpd,
   ];
   console.log('languages: ' + Object.keys(found).filter((l) => found[l]).join(', '));
   const results = checks.map((check) => check(ctx));
   writeCounts(results, date, commit, previousAll);
 
-  // With no earlier run everything is the baseline, so nothing is new. A called vulnerable symbol is
-  // a work item on every run until it is fixed.
+  // With no earlier run everything is the baseline, so nothing is new. A called vulnerable symbol
+  // and a crate advisory are work items on every run until they are fixed or ignored.
   const items = results.flatMap((r) => (lastCommit || r.always ? r.items : []));
   for (const r of results) {
     const counts = [...r.counts].map(([rule, n]) => rule + '=' + n).join(' ');

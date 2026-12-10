@@ -1,8 +1,9 @@
 name: periodic-checks
 
-# The weekly trend reading of lint findings, duplication, import cycles, vulnerable calls, and Go
-# Core size. A repository calls this workflow on a schedule. It is not a merge gate. Counts and
-# findings new since the last run land on the branch as a commit, which the run.mjs script writes.
+# The weekly trend reading of lint findings, duplication, import cycles, vulnerable calls, crate
+# advisories, and Go Core size. A repository calls this workflow on a schedule. It is not a merge
+# gate. Counts and findings new since the last run land on the branch as a commit, which the run.mjs
+# script writes.
 on:
   workflow_call:
     inputs:
@@ -89,6 +90,12 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: repo/${{ steps.languages.outputs.go_dir }}/go.mod
+      # With no name given, rustup installs the toolchain the repository's own toolchain file names.
+      - if: steps.languages.outputs.rust == 'true'
+        working-directory: repo/${{ steps.languages.outputs.rust_dir }}
+        run: |
+          rustup toolchain install
+          rustup component add clippy
       - if: inputs.pnpm-package-json != ''
         uses: pnpm/action-setup@v6
         with:

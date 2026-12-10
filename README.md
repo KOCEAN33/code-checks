@@ -45,16 +45,22 @@ fixed rule set once a week on a repository and commit the results to it:
 | TypeScript and JavaScript | oxlint with type-aware rules and import cycles |
 | Python | ruff, bandit, pyright for import cycles only |
 | Go | golangci-lint, govulncheck, dsm-extract for Core size |
+| Rust | Clippy, cargo-deny for advisories |
 | All | jscpd for the duplicated-lines percentage |
 
 Each run appends one row per rule to `docs/checks/counts.tsv` and keeps each tool's full output in
 `docs/checks/last/`. Findings new since the last run, new import cycles, a file that existed at the
-last run and now joins the Go Core, and every vulnerable symbol the code calls go into
-`docs/next/periodic-checks-<date>.md`, linked from `docs/NEXT.md` when that file exists. The
-repository's own linter configs are not read, so counts compare across runs and repositories.
+last run and now joins the Go Core, every vulnerable symbol the code calls, and every RustSec
+advisory on a locked crate go into `docs/next/periodic-checks-<date>.md`, linked from `docs/NEXT.md`
+when that file exists. The repository's own linter configs are not read, so counts compare across
+runs and repositories. The exception is `deny.toml`, where a Rust repository records the advisories
+it accepts.
 
-A language runs only when the repository has tracked files of it outside the excluded globs, or a
-`go.mod` for Go. When every commit since the last run is the workflow's own bot commit, the run ends
+Clippy runs from the repository's own Rust toolchain and compiles the workspace, so the repository
+commits its `Cargo.lock`, and `setup` installs any system library a crate links.
+
+A language runs only when the repository has tracked files of it outside the excluded globs, a
+`go.mod` for Go, or a `Cargo.toml` for Rust. When every commit since the last run is the workflow's own bot commit, the run ends
 before any tool starts.
 
 ## Calling the workflow
@@ -107,10 +113,11 @@ What to scan differs per repository and lives in the calling repository at
 ```json
 {
   "exclude": ["backend/tests/**", "backend/app/migrations/versions/**"],
-  "languages": ["go", "typescript", "python"],
+  "languages": ["go", "typescript", "python", "rust"],
   "typescript": { "installed": ["frontend"] },
   "python": { "sources": ["backend/app"], "importRoot": "backend" },
-  "go": { "dir": "." }
+  "go": { "dir": "." },
+  "rust": { "dir": "." }
 }
 ```
 
@@ -122,6 +129,7 @@ What to scan differs per repository and lives in the calling repository at
 - `python.sources`: paths bandit and pyright scan. Default `.`.
 - `python.importRoot`: the directory imports resolve from. Default `.`.
 - `go.dir`: the directory of `go.mod`. Default `.`.
+- `rust.dir`: the directory of the workspace's root `Cargo.toml`. Default `.`.
 
 The same file drives a local run, from the repository root:
 

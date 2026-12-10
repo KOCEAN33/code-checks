@@ -33,3 +33,7 @@ jobs:
           for f in $(git ls-files '*.mjs'); do node --check "$f"; done
       - name: comment-lint tests
         run: bun test comment-lint
+      - name: periodic-checks tests
+        run: |
+          npm ci --prefix periodic-checks
+          bun test periodic-checks
