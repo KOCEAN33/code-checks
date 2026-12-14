@@ -16,13 +16,14 @@ repeated in two files. It runs under Node.js or Bun with no npm dependency. Know
 in a baseline file, `.comment-lint-baseline.json` by default.
 
 ```bash
-node comment-lint.mjs [--ast-grep <command>] [--baseline <file>] [paths...]
+node comment-lint.mjs [--ast-grep <command>] [--baseline <file>] [--exclude <path>]... [paths...]
 node comment-lint.mjs --write-baseline   # record every current violation
 node comment-lint.mjs --prune-baseline   # drop entries that match no comment
 ```
 
-A repository keeps a copy of the file at `scripts/comment-lint.mjs` and runs it from a make target
-or a CI step. The check exits 1 on a violation that is not in the baseline, or on a stale baseline entry.
+A repository keeps an unedited copy of the file at `scripts/comment-lint.mjs` and runs it from a make target
+or a CI step. `--exclude` leaves a folder out, such as committed generator output. A change to the lint is made
+here, with the owner's approval, and copied over each copy. The check exits 1 on a violation that is not in the baseline, or on a stale baseline entry.
 
 ### dsm-extract
 

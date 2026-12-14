@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // Comment lint for a product repo: runs under node or bun with no dependency but the ast-grep binary.
 // Rules: the code comments practice in the owner's knowledge vault, which is not public.
+// The original lives in the code-checks repository, and every other repository holds an unedited copy.
+// A repository that needs a change proposes it to the owner, makes it in code-checks once approved,
+// and copies the file over each copy: a test in the harness repository fails on a copy that differs.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -131,11 +134,11 @@ export function lintComments(comments) {
   return [...out, ...duplicates(comments)];
 }
 
-function extract(astGrep, paths) {
+function extract(astGrep, paths, exclude = []) {
   const [bin, ...pre] = astGrep.split(' ');
   const comments = [];
   const scan = (label, args, clean) => {
-    const run = spawnSync(bin, [...pre, ...args, '--no-ignore', 'hidden', '--globs', '!.git', '--json=stream', ...paths], {
+    const run = spawnSync(bin, [...pre, ...args, '--no-ignore', 'hidden', '--globs', '!.git', ...exclude.flatMap((path) => ['--globs', `!${path}`]), '--json=stream', ...paths], {
       encoding: 'utf8',
       maxBuffer: 1 << 28,
     });
@@ -158,15 +161,16 @@ function extract(astGrep, paths) {
 const key = (v) => `${v.rule}:${v.file}:${createHash('sha1').update(v.text).digest('hex').slice(0, 12)}`;
 
 function main(argv) {
-  const opt = { astGrep: 'ast-grep', baseline: '.comment-lint-baseline.json', mode: 'check', paths: [] };
+  const opt = { astGrep: 'ast-grep', baseline: '.comment-lint-baseline.json', mode: 'check', paths: [], exclude: [] };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--ast-grep') opt.astGrep = argv[++i];
     else if (argv[i] === '--baseline') opt.baseline = argv[++i];
+    else if (argv[i] === '--exclude') opt.exclude.push(argv[++i]);
     else if (argv[i] === '--write-baseline') opt.mode = 'write';
     else if (argv[i] === '--prune-baseline') opt.mode = 'prune';
     else opt.paths.push(argv[i]);
   }
-  const found = lintComments(extract(opt.astGrep, opt.paths.length ? opt.paths : ['.']));
+  const found = lintComments(extract(opt.astGrep, opt.paths.length ? opt.paths : ['.'], opt.exclude));
   const current = new Set(found.map(key));
   if (opt.mode === 'write') {
     writeFileSync(opt.baseline, JSON.stringify([...current].sort(), null, 2) + '\n');

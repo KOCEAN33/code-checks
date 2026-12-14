@@ -112,14 +112,14 @@ const LINT = resolve(import.meta.dir, 'comment-lint.mjs');
 const hasAstGrep = spawnSync('ast-grep', ['--version']).status === 0;
 
 // Runs the lint script over a temporary repo holding the given files.
-function lintRepo(files, lint = LINT) {
+function lintRepo(files, lint = LINT, args = []) {
   const root = mkdtempSync(join(tmpdir(), 'comment-lint-'));
   try {
     for (const [rel, text] of Object.entries(files)) {
       mkdirSync(dirname(join(root, rel)), { recursive: true });
       writeFileSync(join(root, rel), text);
     }
-    const run = spawnSync('node', [lint], { cwd: root, encoding: 'utf8' });
+    const run = spawnSync('node', [lint, ...args], { cwd: root, encoding: 'utf8' });
     return { code: run.status, out: run.stdout + run.stderr };
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -156,6 +156,14 @@ test.skipIf(!hasAstGrep)('a Python string that is not a docstring is not linted'
 
 test.skipIf(!hasAstGrep)('comments inside .git are not linted', () => {
   expect(lintRepo({ '.git/hooks/pre-push.sh': '# See docs/design.md.\nexit 0\n' }).code).toBe(0);
+});
+
+test.skipIf(!hasAstGrep)('a folder named by --exclude is not linted and its sibling still is', () => {
+  const files = { 'gen/api.rs': '// Mirrors docs/api.md.\n', 'src/lib.rs': '// Mirrors docs/lib.md.\n' };
+  const r = lintRepo(files, LINT, ['--exclude', 'gen']);
+  expect(r.code).toBe(1);
+  expect(r.out).not.toContain('gen/api.rs');
+  expect(r.out).toContain('src/lib.rs:1');
 });
 
 test.skipIf(!hasAstGrep)('every Rust comment form that cites a path fails', () => {
