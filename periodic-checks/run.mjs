@@ -43,7 +43,7 @@ const CONFIG = '.github/periodic-checks.json';
 const CHECKS_DIR = 'docs/checks';
 const COUNTS = CHECKS_DIR + '/counts.tsv';
 const LAST = CHECKS_DIR + '/last';
-const NEXT_INDEX = 'docs/NEXT.md';
+const PLANS_DIR = 'docs/plans';
 const COUNTS_HEADER = 'date\tcommit\ttool\trule\tcount';
 
 // Test, vendored, and generated files of any repository, left out of every tool. The check
@@ -608,27 +608,19 @@ function writeCounts(results, date, commit, previousAll) {
 }
 
 function writeWorkItem(items, date, commit, lastCommit) {
-  const path = 'docs/next/periodic-checks-' + date + '.md';
+  const path = PLANS_DIR + '/periodic-checks-' + date + '.md';
   const since = lastCommit ? ' that the last run, at ' + lastCommit.slice(0, 12) + ', did not report' : '';
   const body = [
     '# Periodic checks ' + date,
+    'Status: queued',
     '',
     'Findings, import cycles, and Core joins at ' + commit.slice(0, 12) + since + ', vulnerable symbols the code calls, and advisories on the locked crates. One line each: tool, rule, file:line, message.',
     '',
     ...items.map((i) => '- ' + i.tool + ', ' + i.rule + ', ' + '\x60' + i.where + '\x60' + ', ' + i.message),
     '',
   ];
-  mkdirSync(at('docs/next'), { recursive: true });
+  mkdirSync(at(PLANS_DIR), { recursive: true });
   writeFileSync(at(path), body.join('\n'));
-  if (!existsSync(at(NEXT_INDEX))) {
-    console.log(NEXT_INDEX + ' does not exist: wrote ' + path + ' only');
-    return path;
-  }
-  const index = readFileSync(at(NEXT_INDEX), 'utf8');
-  if (!index.includes(path)) {
-    const line = '- Periodic checks ' + date + ': ' + items.length + ' work items from the weekly run. Detail: ' + '\x60' + path + '\x60' + '.';
-    writeFileSync(at(NEXT_INDEX), index.replace(/\n*$/, '\n') + line + '\n');
-  }
   return path;
 }
 

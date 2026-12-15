@@ -35,13 +35,15 @@ function counts() {
   return Object.fromEntries(rows.filter((r) => r[1] === last).map(([, , tool, rule, count]) => [tool + ' ' + rule, Number(count)]));
 }
 
-// Takes the work item lines of the run before, so each run is read alone.
-function takeItems() {
-  if (!existsSync(path('docs/next'))) return [];
-  const lines = readdirSync(path('docs/next')).flatMap((f) => readFileSync(path('docs/next/' + f), 'utf8').split('\n'));
-  rmSync(path('docs/next'), { recursive: true });
-  return lines.filter((l) => l.startsWith('- '));
+// Takes the plan lines of the run before, so each run is read alone.
+function takePlanLines() {
+  if (!existsSync(path('docs/plans'))) return [];
+  const lines = readdirSync(path('docs/plans')).flatMap((f) => readFileSync(path('docs/plans/' + f), 'utf8').split('\n'));
+  rmSync(path('docs/plans'), { recursive: true });
+  return lines;
 }
+
+const takeItems = () => takePlanLines().filter((l) => l.startsWith('- '));
 
 const LIB = `pub fn first(x: Option<u32>) -> u32 {
     x.unwrap()
@@ -129,7 +131,10 @@ test.skipIf(!hasClippy)('the first run counts the fixed rules and reports only t
   });
   expect(Object.keys(got)).not.toContain('clippy clippy::needless_return');
   expect(Object.keys(got)).not.toContain('clippy clippy::missing_docs_in_private_items');
-  const items = takeItems();
+  expect(existsSync(path('docs/NEXT.md'))).toBe(false);
+  const lines = takePlanLines();
+  expect(lines.slice(0, 2)).toEqual(['# Periodic checks ' + new Date().toISOString().slice(0, 10), 'Status: queued']);
+  const items = lines.filter((l) => l.startsWith('- '));
   expect(items).toHaveLength(1);
   expect(items[0]).toContain('cargo-deny, RUSTSEC-2020-0071, `svc/Cargo.lock`, time@0.1.43');
 }, TIMEOUT);

@@ -116,8 +116,7 @@ jobs:
           BRANCH: ${{ inputs.branch || github.ref_name }}
         run: |
           git add docs/checks
-          [ -d docs/next ] && git add docs/next
-          [ -f docs/NEXT.md ] && git add docs/NEXT.md
+          [ -d docs/plans ] && git add docs/plans
           git diff --cached --quiet && exit 0
           git config user.name "$BOT_NAME"
           git config user.email "$BOT_EMAIL"

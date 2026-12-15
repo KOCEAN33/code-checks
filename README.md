@@ -52,8 +52,8 @@ fixed rule set once a week on a repository and commit the results to it:
 Each run appends one row per rule to `docs/checks/counts.tsv` and keeps each tool's full output in
 `docs/checks/last/`. Findings new since the last run, new import cycles, a file that existed at the
 last run and now joins the Go Core, every vulnerable symbol the code calls, and every RustSec
-advisory on a locked crate go into `docs/next/periodic-checks-<date>.md`, linked from `docs/NEXT.md`
-when that file exists. The repository's own linter configs are not read, so counts compare across
+advisory on a locked crate go into the plan `docs/plans/periodic-checks-<date>.md`, with
+`Status: queued` under its title. The repository's own linter configs are not read, so counts compare across
 runs and repositories. The exception is `deny.toml`, where a Rust repository records the advisories
 it accepts.
 
